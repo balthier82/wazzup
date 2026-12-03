@@ -85,6 +85,8 @@ impl RuntimeLayout {
 
     fn settings(&self) -> Settings {
         Settings {
+            browser_subprocess_path: subprocess_launcher()
+                .map_or_default(|path| path_string(&path)),
             no_sandbox: 1,
             windowless_rendering_enabled: 1,
             external_message_pump: 1,
@@ -114,6 +116,12 @@ fn engine_dir() -> PathBuf {
         .into_iter()
         .find(|candidate| candidate.join("icudtl.dat").is_file())
         .unwrap_or(program_folder)
+}
+
+fn subprocess_launcher() -> Option<PathBuf> {
+    std::env::var_os("WAZZUP_SUBPROCESS")
+        .map(PathBuf::from)
+        .filter(|path| path.is_file())
 }
 
 fn inspector_port() -> i32 {

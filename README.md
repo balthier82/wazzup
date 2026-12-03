@@ -25,7 +25,7 @@ chmod +x Wazzup-*-x86_64.AppImage
 
 Requirements:
 
-- A distribution with glibc 2.39 or newer (Fedora 40+, Ubuntu 24.04+, Debian 13+)
+- A 64-bit distribution as recent as Ubuntu 22.04 or newer; the AppImage brings its own C library
 - XWayland, used by the web engine for the clipboard
 - On GNOME, the AppIndicator extension to see the top bar icon
 

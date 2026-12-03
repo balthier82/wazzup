@@ -18,6 +18,11 @@ DESKTOP_FILE = ROOT / "data" / f"{APP_ID}.desktop"
 WORKFLOW = "release.yml"
 LINUXDEPLOY_RELEASE = "1-alpha-20251107-1"
 GTK_PLUGIN_COMMIT = "7a3fbc31a9e5075073ff8790f26effbac5f84453"
+APPIMAGETOOL_RELEASE = "1.9.1"
+RUNTIME_RELEASE = "20251108"
+HOST_LIBRARIES = re.compile(
+    r"^lib(GL|EGL|GLX|GLdispatch|OpenGL|GLES.*|gbm|drm|drm_.*|asound|vulkan|nvidia-.*)\.so"
+)
 ENGINE_LOCALES = ("en-US", "it", "fr", "de", "es")
 ENGINE_LIBRARIES = ("libcef.so", "libvk_swiftshader.so", "libvulkan.so.1")
 ENGINE_FILES = (
@@ -190,6 +195,85 @@ def install_file(source, destination, mode=0o644):
     destination.chmod(mode)
 
 
+def is_elf(path):
+    if path.is_symlink() or not path.is_file():
+        return False
+    with open(path, "rb") as handle:
+        return handle.read(4) == b"\x7fELF"
+
+
+def outside_dependencies(path, app_dir):
+    listing = run(["ldd", path], capture=True, check=False).stdout
+    for line in listing.splitlines():
+        name, _, target = line.strip().partition(" => ")
+        location = (target or name).split(" ")[0]
+        if not location.startswith("/"):
+            continue
+        source = Path(location)
+        name = Path(name.split(" ")[0]).name
+        if app_dir in source.resolve().parents or HOST_LIBRARIES.match(name):
+            continue
+        yield name, source
+
+
+def bundle_c_library(app_dir):
+    """Copy glibc, its loader and every library still taken from the build system into the AppDir,
+    so the AppImage runs on systems with an older C library. Graphics and sound drivers stay on the host."""
+    libraries = app_dir / "usr/lib"
+    pending = [path for path in app_dir.rglob("*") if is_elf(path)]
+    copied = set()
+    while pending:
+        found = []
+        for path in pending:
+            for name, source in outside_dependencies(path, app_dir):
+                if name in copied or (libraries / name).exists():
+                    continue
+                target = libraries / name
+                shutil.copy2(source.resolve(), target)
+                target.chmod(0o755)
+                copied.add(name)
+                found.append(target)
+        pending = found
+    loaders = sorted(libraries.glob("ld-linux*"))
+    if len(loaders) != 1:
+        raise Failure(f"expected one C library loader in the AppDir, found {[loader.name for loader in loaders]}")
+    say(f"Bundled {len(copied)} libraries, including the C library")
+    return loaders[0].name
+
+
+def write_launchers(app_dir, loader):
+    start = (
+        f'exec "$this_dir/usr/lib/{loader}" --library-path "$this_dir/usr/lib" '
+        '"$this_dir/usr/bin/wazzup" "$@"\n'
+    )
+    hooks = "".join(
+        f'source "$this_dir/apprun-hooks/{hook.name}"\n'
+        for hook in sorted((app_dir / "apprun-hooks").glob("*.sh"))
+    )
+    app_run = app_dir / "AppRun"
+    app_run.unlink(missing_ok=True)
+    (app_dir / "AppRun.wrapped").unlink(missing_ok=True)
+    app_run.write_text(
+        "#!/usr/bin/env bash\n"
+        "set -e\n"
+        'this_dir="$(dirname "$(readlink -f "$0")")"\n'
+        f"{hooks}"
+        'export WAZZUP_ENGINE_DIR="$this_dir/usr/lib"\n'
+        'export WAZZUP_SUBPROCESS="$this_dir/usr/bin/wazzup-subprocess"\n'
+        f"{start}",
+        encoding="utf-8",
+    )
+    app_run.chmod(0o755)
+    subprocess_launcher = app_dir / "usr/bin/wazzup-subprocess"
+    subprocess_launcher.write_text(
+        "#!/bin/sh\n"
+        'this_dir="$(dirname "$(readlink -f "$0")")/../.."\n'
+        f"{start}",
+        encoding="utf-8",
+    )
+    subprocess_launcher.chmod(0o755)
+
+
 def command_appimage(arguments):
     require("cargo", "Install Rust with rustup.")
     require("strip", "Install binutils.")
@@ -211,6 +295,16 @@ def command_appimage(arguments):
     fetch(
         tools / "linuxdeploy-plugin-gtk.sh",
         f"https://raw.githubusercontent.com/linuxdeploy/linuxdeploy-plugin-gtk/{GTK_PLUGIN_COMMIT}/linuxdeploy-plugin-gtk.sh",
+    )
+    appimagetool = tools / f"appimagetool-{architecture}.AppImage"
+    fetch(
+        appimagetool,
+        f"https://github.com/AppImage/appimagetool/releases/download/{APPIMAGETOOL_RELEASE}/appimagetool-{architecture}.AppImage",
+    )
+    runtime = tools / f"runtime-{architecture}-{RUNTIME_RELEASE}"
+    fetch(
+        runtime,
+        f"https://github.com/AppImage/type2-runtime/releases/download/{RUNTIME_RELEASE}/runtime-{architecture}",
     )
 
     say(f"Building Wazzup {version} for {architecture}")
@@ -257,15 +351,21 @@ def command_appimage(arguments):
         ]
         hook.write_text("\n".join(kept) + "\n", encoding="utf-8")
 
+    say("Bundling the C library")
+    write_launchers(app_dir, bundle_c_library(app_dir))
+
     artifact = output / f"Wazzup-{version}-{architecture}.AppImage"
     say("Writing the AppImage")
     run(
-        [linuxdeploy, "--appdir", app_dir, "--output", "appimage"],
-        {
-            **packaging,
-            "LDAI_OUTPUT": str(artifact),
-            "LDAI_UPDATE_INFORMATION": f"gh-releases-zsync|balthier82|wazzup|latest|Wazzup-*-{architecture}.AppImage.zsync",
-        },
+        [
+            appimagetool,
+            "--no-appstream",
+            "--runtime-file", runtime,
+            "--updateinformation", f"gh-releases-zsync|balthier82|wazzup|latest|Wazzup-*-{architecture}.AppImage.zsync",
+            app_dir,
+            artifact,
+        ],
+        {"APPIMAGE_EXTRACT_AND_RUN": "1", "ARCH": architecture},
     )
     size = artifact.stat().st_size / (1024 * 1024)
     say(f"Built {artifact.relative_to(ROOT)} ({size:.0f} MB)")

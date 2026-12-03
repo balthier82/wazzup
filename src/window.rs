@@ -643,7 +643,7 @@ impl SurfaceObserver for MainWindow {
 
     fn load_failed(&self, description: &str) {
         self.watchdog.borrow_mut().went_offline(Instant::now());
-        let detail = if description.is_empty() {
+        let detail = if description.is_empty() || description.starts_with("ERR_") {
             t("Check your internet connection. Wazzup will try again automatically.")
         } else {
             t_with(
