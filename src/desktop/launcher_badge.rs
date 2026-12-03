@@ -16,7 +16,12 @@ impl LauncherBadge {
     pub fn new(application: &adw::Application) -> Self {
         Self {
             connection: application.dbus_connection(),
-            application_uri: format!("application://{APP_ID}.desktop"),
+            application_uri: format!(
+                "application://{}.desktop",
+                application
+                    .application_id()
+                    .map_or_else(|| APP_ID.into(), String::from)
+            ),
         }
     }
 

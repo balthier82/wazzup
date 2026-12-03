@@ -18,7 +18,7 @@ pub use client::PageClient;
 pub use context_menu::{MenuAnswer, MenuEntry, MenuRequest};
 pub use download::{DownloadControl, DownloadProgress, DownloadState};
 pub use file_dialog::{FileAnswer, FileChoice, FileRequest};
-pub use host::{PageHost, PaintLayer, PixelFrame, PopupArea, Viewport};
+pub use host::{CredentialsReply, PageHost, PaintLayer, PixelFrame, PopupArea, Viewport};
 pub use media::MediaAccess;
 pub use options::{EngineOptions, ProxySwitch};
 pub use page_message::PageMessage;

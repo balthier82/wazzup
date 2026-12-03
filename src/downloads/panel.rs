@@ -125,7 +125,7 @@ impl DownloadsPanel {
         if state_changed {
             self.persist();
         }
-        if previous.is_some() && state_changed && record.state == DownloadState::Finished {
+        if state_changed && record.state == DownloadState::Finished {
             self.announce(&record);
         }
     }

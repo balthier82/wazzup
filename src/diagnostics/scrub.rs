@@ -25,10 +25,34 @@ impl Scrubber {
             cleaned = cleaned.replace(home.as_str(), "~");
         }
         if let Some(user) = &self.user {
-            cleaned = cleaned.replace(user.as_str(), "[user]");
+            cleaned = replace_word(&cleaned, user, "[user]");
         }
         hide_emails(&hide_numbers(&cleaned))
     }
+}
+
+fn replace_word(text: &str, word: &str, replacement: &str) -> String {
+    let is_word_char = |c: char| c.is_alphanumeric() || c == '_';
+    let mut result = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(index) = rest.find(word) {
+        let (before, after) = (&rest[..index], &rest[index + word.len()..]);
+        let starts_word = result
+            .chars()
+            .chain(before.chars())
+            .last()
+            .is_none_or(|c| !is_word_char(c));
+        let ends_word = after.chars().next().is_none_or(|c| !is_word_char(c));
+        result.push_str(before);
+        result.push_str(if starts_word && ends_word {
+            replacement
+        } else {
+            word
+        });
+        rest = after;
+    }
+    result.push_str(rest);
+    result
 }
 
 fn hide_numbers(text: &str) -> String {
@@ -117,6 +141,15 @@ mod tests {
         assert_eq!(
             scrubber().clean("Wazzup 0.1.0 on GTK 4.14.2, retry in 15 s"),
             "Wazzup 0.1.0 on GTK 4.14.2, retry in 15 s"
+        );
+    }
+
+    #[test]
+    fn hides_the_user_name_only_as_a_word() {
+        let scrubber = Scrubber::with("/home/dev", "dev");
+        assert_eq!(
+            scrubber.clean("dev signed in on device dev_box, developer mode"),
+            "[user] signed in on device dev_box, developer mode"
         );
     }
 

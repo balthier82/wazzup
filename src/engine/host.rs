@@ -30,6 +30,8 @@ pub enum PaintLayer {
     Popup,
 }
 
+pub type CredentialsReply = Box<dyn FnOnce(Option<(String, String)>)>;
+
 pub struct PixelFrame<'a> {
     pub pixels: &'a [u8],
     pub width: i32,
@@ -62,7 +64,7 @@ pub trait PageHost {
     fn download_progress(&self, progress: DownloadProgress, control: Option<DownloadControl>);
     fn choose_files(&self, request: FileRequest, answer: FileAnswer);
     fn page_crashed(&self);
-    fn proxy_credentials(&self) -> Option<(String, String)>;
+    fn proxy_credentials(&self, reply: CredentialsReply);
     fn show_context_menu(&self, request: MenuRequest, answer: MenuAnswer);
     fn load_failed(&self, description: &str);
 }

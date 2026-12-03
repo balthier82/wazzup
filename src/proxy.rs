@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gtk::glib;
@@ -72,9 +72,13 @@ impl ProxySettings {
     }
 }
 
+type PasswordWaiter = Box<dyn FnOnce(Option<String>)>;
+
 #[derive(Default)]
 pub struct ProxyPassword {
     cached: RefCell<Option<String>>,
+    ready: Cell<bool>,
+    waiters: RefCell<Vec<PasswordWaiter>>,
 }
 
 impl ProxyPassword {
@@ -82,15 +86,32 @@ impl ProxyPassword {
         let password = Rc::new(Self::default());
         let target = Rc::clone(&password);
         glib::spawn_future_local(async move {
-            match read_secret().await {
-                Ok(secret) => target.cached.replace(secret),
-                Err(error) => {
-                    tracing::debug!(%error, "proxy password not available");
-                    None
-                }
-            };
+            let secret = read_secret().await.unwrap_or_else(|error| {
+                tracing::debug!(%error, "proxy password not available");
+                None
+            });
+            if !target.ready.get() {
+                target.cached.replace(secret);
+            }
+            target.mark_ready();
         });
         password
+    }
+
+    pub fn when_ready(&self, waiter: impl FnOnce(Option<String>) + 'static) {
+        if self.ready.get() {
+            waiter(self.current());
+        } else {
+            self.waiters.borrow_mut().push(Box::new(waiter));
+        }
+    }
+
+    fn mark_ready(&self) {
+        self.ready.set(true);
+        let waiters = std::mem::take(&mut *self.waiters.borrow_mut());
+        for waiter in waiters {
+            waiter(self.current());
+        }
     }
 
     pub fn current(&self) -> Option<String> {
@@ -100,6 +121,7 @@ impl ProxyPassword {
     pub fn store(&self, password: &str) {
         let changed = Some(password.to_owned()).filter(|value| !value.is_empty());
         self.cached.replace(changed.clone());
+        self.mark_ready();
         glib::spawn_future_local(async move {
             let outcome = match changed {
                 Some(secret) => write_secret(&secret).await,

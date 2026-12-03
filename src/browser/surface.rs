@@ -13,9 +13,9 @@ use gtk::prelude::*;
 use super::canvas::BrowserCanvas;
 use super::input;
 use crate::engine::{
-    DownloadControl, DownloadProgress, FileAnswer, FileRequest, MediaAccess, MenuAnswer,
-    MenuRequest, PageClient, PageHost, PageMessage, PaintLayer, PixelFrame, PopupArea, Viewport,
-    emulate_color_scheme,
+    CredentialsReply, DownloadControl, DownloadProgress, FileAnswer, FileRequest, MediaAccess,
+    MenuAnswer, MenuRequest, PageClient, PageHost, PageMessage, PaintLayer, PixelFrame, PopupArea,
+    Viewport, emulate_color_scheme,
 };
 
 const FRAME_RATE: i32 = 60;
@@ -40,8 +40,8 @@ pub trait SurfaceObserver {
         true
     }
     fn connection_changed(&self, _online: bool) {}
-    fn proxy_credentials(&self) -> Option<(String, String)> {
-        None
+    fn proxy_credentials(&self, reply: CredentialsReply) {
+        reply(None);
     }
     fn page_crashed(&self) {}
     fn load_failed(&self, _description: &str) {}
@@ -219,8 +219,11 @@ impl PageHost for SurfaceCore {
         }
     }
 
-    fn proxy_credentials(&self) -> Option<(String, String)> {
-        self.observer()?.proxy_credentials()
+    fn proxy_credentials(&self, reply: CredentialsReply) {
+        match self.observer() {
+            Some(observer) => observer.proxy_credentials(reply),
+            None => reply(None),
+        }
     }
 
     fn page_crashed(&self) {

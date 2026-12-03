@@ -12,7 +12,7 @@ use crate::call_window::{CallWindow, MediaPolicy};
 use crate::config::{APP_NAME, HOME_URL};
 use crate::desktop::LauncherBadge;
 use crate::downloads::{DownloadsPanel, unused_path};
-use crate::engine::{DownloadControl, DownloadProgress, MediaAccess};
+use crate::engine::{CredentialsReply, DownloadControl, DownloadProgress, MediaAccess};
 use crate::i18n::{t, t_count, t_with};
 use crate::lock::{AppLock, LockScreen};
 use crate::preferences::{
@@ -344,6 +344,9 @@ impl MainWindow {
                 if let Some(dialog) = this.window.visible_dialog() {
                     dialog.force_close();
                 }
+                for call in this.call_windows() {
+                    call.close();
+                }
                 this.show_current_page();
                 this.lock_screen.reset();
             } else {
@@ -385,11 +388,22 @@ impl MainWindow {
             };
             let minutes = this.store.snapshot().lock_after_minutes;
             let limit = Duration::from_secs(u64::from(minutes) * 60);
-            if minutes > 0 && this.last_activity.get().elapsed() >= limit {
+            let in_call = this.call_windows().iter().any(gtk::Window::is_visible);
+            if in_call {
+                this.last_activity.set(Instant::now());
+            } else if minutes > 0 && this.last_activity.get().elapsed() >= limit {
                 this.lock.lock();
             }
             glib::ControlFlow::Continue
         });
+    }
+
+    fn call_windows(&self) -> Vec<gtk::Window> {
+        self.application
+            .windows()
+            .into_iter()
+            .filter(ObjectExt::is::<adw::Window>)
+            .collect()
     }
 
     fn show_current_page(&self) {
@@ -588,10 +602,14 @@ impl SurfaceObserver for MainWindow {
         !self.lock.is_locked()
     }
 
-    fn proxy_credentials(&self) -> Option<(String, String)> {
+    fn proxy_credentials(&self, reply: CredentialsReply) {
         let username = self.store.snapshot().proxy.username;
-        let password = self.proxy_password.current()?;
-        (!username.is_empty()).then_some((username, password))
+        if username.is_empty() {
+            reply(None);
+            return;
+        }
+        self.proxy_password
+            .when_ready(move |password| reply(password.map(|password| (username, password))));
     }
 
     fn connection_changed(&self, online: bool) {

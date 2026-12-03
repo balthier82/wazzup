@@ -331,17 +331,21 @@ wrap_request_handler! {
             let Some(callback) = callback.filter(|_| is_proxy == 1) else {
                 return 0;
             };
-            match self.host.proxy_credentials() {
-                Some((username, password)) => {
-                    tracing::info!(proxy = %text(host), "answering proxy authentication");
+            let callback = callback.clone();
+            let proxy = text(host);
+            self.host.proxy_credentials(Box::new(move |credentials| {
+                if let Some((username, password)) = credentials {
+                    tracing::info!(%proxy, "answering proxy authentication");
                     callback.cont(
                         Some(&CefString::from(username.as_str())),
                         Some(&CefString::from(password.as_str())),
                     );
-                    1
+                } else {
+                    tracing::warn!(%proxy, "no proxy credentials available");
+                    callback.cancel();
                 }
-                None => 0,
-            }
+            }));
+            1
         }
 
         fn on_open_urlfrom_tab(
@@ -415,7 +419,9 @@ wrap_permission_handler! {
                 return 0;
             };
             let origin = text(requesting_origin);
-            let verdict = if is_trusted(&origin) {
+            let verdict = if is_trusted(&origin)
+                && self.host.media_allowed().allows_prompt(requested_permissions)
+            {
                 PermissionRequestResult::ACCEPT
             } else {
                 PermissionRequestResult::DENY
