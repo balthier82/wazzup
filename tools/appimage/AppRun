@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# Starts Wazzup with either the host's C library or the bundled one.
+#
+# Graphics and sound drivers always come from the host and need a C library at least as new as
+# the host's, so the bundled one is only for hosts older than the build system. Both choices are
+# verified with the dynamic linker before starting; set WAZZUP_LAUNCH_DEBUG=1 to see the result.
+set -e
+this_dir="$(dirname "$(readlink -f "$0")")"
+for hook in "$this_dir"/apprun-hooks/*.sh; do
+    # shellcheck disable=SC1090
+    source "$hook"
+done
+
+program="$this_dir/usr/bin/wazzup"
+compat="$this_dir/usr/lib/compat"
+spare="$this_dir/usr/lib/spare"
+export WAZZUP_ENGINE_DIR="$this_dir/usr/lib"
+unset WAZZUP_SUBPROCESS
+
+note() {
+    [ -z "${WAZZUP_LAUNCH_DEBUG:-}" ] || echo "wazzup launcher: $*" >&2
+}
+
+# Succeeds when the host can run the program. Libraries the host lacks are taken one by one from
+# the spare folder, so they never replace a library the host has.
+host_works() {
+    local problems name search="${LD_LIBRARY_PATH:-}"
+    for _ in 1 2 3 4 5; do
+        problems="$(LC_ALL=C LD_LIBRARY_PATH="$search" ldd "$program" 2>&1 | grep "not found" || true)"
+        if [ -z "$problems" ]; then
+            host_search="$search"
+            return 0
+        fi
+        note "host: $problems"
+        case "$problems" in *"version "*) return 1 ;; esac
+        while read -r name _; do
+            [ -f "$spare/$name/$name" ] || return 1
+            search="${search:+$search:}$spare/$name"
+        done <<< "$problems"
+    done
+    return 1
+}
+
+bundled_works() {
+    local problems
+    problems="$(LC_ALL=C "$compat"/ld-linux* --library-path "$compat:$this_dir/usr/lib" --list "$program" 2>&1 \
+        | grep -E "not found|cannot open" || true)"
+    [ -z "$problems" ] || { note "bundled: $problems"; return 1; }
+}
+
+start_host() {
+    note "using the host C library"
+    [ -z "${host_search:-}" ] || export LD_LIBRARY_PATH="$host_search"
+    exec "$program" "$@"
+}
+
+start_bundled() {
+    note "using the bundled C library"
+    export WAZZUP_SUBPROCESS="$this_dir/usr/bin/wazzup-subprocess"
+    exec "$WAZZUP_SUBPROCESS" "$@"
+}
+
+bundled_version="$(cat "$compat/version")"
+host_version="$(getconf GNU_LIBC_VERSION 2>/dev/null | cut -d" " -f2 || true)"
+oldest="$(printf '%s\n' "$bundled_version" "${host_version:-0}" | sort -V | head -n1)"
+note "C library: host ${host_version:-unknown}, bundled $bundled_version"
+
+if [ "$oldest" = "$bundled_version" ]; then
+    if host_works || ! bundled_works; then start_host "$@"; fi
+    start_bundled "$@"
+fi
+if bundled_works || ! host_works; then start_bundled "$@"; fi
+start_host "$@"

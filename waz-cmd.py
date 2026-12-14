@@ -18,6 +18,26 @@ DESKTOP_FILE = ROOT / "data" / f"{APP_ID}.desktop"
 WORKFLOW = "release.yml"
 LINUXDEPLOY_RELEASE = "1-alpha-20251107-1"
 GTK_PLUGIN_COMMIT = "7a3fbc31a9e5075073ff8790f26effbac5f84453"
+C_LIBRARY = re.compile(r"^(ld-linux.*|lib(c|m|dl|rt|pthread|resolv|util|mvec|anl|nss_.*))\.so")
+APPIMAGE_FILES = ROOT / "tools" / "appimage"
+UBUNTU_SETUP = (
+    "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "
+    "xvfb x11-utils dbus fonts-dejavu-core libgl1 libegl1 libgles2 libgbm1 {sound}"
+)
+# The oldest supported system, the build system, and two with newer libraries than the build system.
+SMOKE_SYSTEMS = {
+    "ubuntu-22.04": ("docker.io/library/ubuntu:22.04", UBUNTU_SETUP.format(sound="libasound2")),
+    "ubuntu-24.04": ("docker.io/library/ubuntu:24.04", UBUNTU_SETUP.format(sound="libasound2t64")),
+    "fedora": (
+        "registry.fedoraproject.org/fedora:latest",
+        "dnf install -y -q --setopt=install_weak_deps=False xorg-x11-server-Xvfb xwininfo dbus-daemon "
+        "dejavu-sans-fonts mesa-libGL mesa-libEGL libglvnd-gles mesa-libgbm alsa-lib",
+    ),
+    "arch": (
+        "docker.io/library/archlinux:latest",
+        "pacman -Syu --noconfirm --needed xorg-server-xvfb xorg-xwininfo dbus ttf-dejavu mesa libglvnd alsa-lib",
+    ),
+}
 APPIMAGETOOL_RELEASE = "1.9.1"
 RUNTIME_RELEASE = "20251108"
 HOST_LIBRARIES = re.compile(
@@ -216,10 +236,28 @@ def outside_dependencies(path, app_dir):
         yield name, source
 
 
+def nss_modules():
+    """NSS opens these at run time, so ldd misses them; they must match the bundled libnss3."""
+    listing = run(["ldconfig", "-p"], capture=True).stdout
+    match = re.search(r"libnss3\.so .*=> (/\S+)", listing)
+    if not match:
+        raise Failure("libnss3.so not found on this system")
+    folder = Path(match.group(1)).parent
+    for name in ("libsoftokn3.so", "libfreebl3.so", "libfreeblpriv3.so", "libnssckbi.so"):
+        module = next((path for path in (folder / name, folder / "nss" / name) if path.is_file()), None)
+        if module is None:
+            raise Failure(f"{name} not found next to libnss3.so")
+        yield module
+
+
 def bundle_c_library(app_dir):
-    """Copy glibc, its loader and every library still taken from the build system into the AppDir,
-    so the AppImage runs on systems with an older C library. Graphics and sound drivers stay on the host."""
+    """Copy glibc and every library still taken from the build system into the AppDir.
+    usr/lib/compat is the complete set used with the bundled C library. usr/lib/spare/NAME/NAME holds the
+    libraries other than glibc, so the launcher can add single ones that a newer host lacks.
+    Graphics and sound drivers always stay on the host."""
     libraries = app_dir / "usr/lib"
+    compat = libraries / "compat"
+    compat.mkdir()
     pending = [path for path in app_dir.rglob("*") if is_elf(path)]
     copied = set()
     while pending:
@@ -228,55 +266,33 @@ def bundle_c_library(app_dir):
             for name, source in outside_dependencies(path, app_dir):
                 if name in copied or (libraries / name).exists():
                     continue
-                target = libraries / name
-                shutil.copy2(source.resolve(), target)
-                target.chmod(0o755)
+                target = compat / name if C_LIBRARY.match(name) else libraries / "spare" / name / name
+                install_file(source.resolve(), target, 0o755)
+                if target.parent != compat:
+                    run(["patchelf", "--set-rpath", "$ORIGIN/../..", target], capture=True)
+                    (compat / name).symlink_to(f"../spare/{name}/{name}")
                 copied.add(name)
                 found.append(target)
         pending = found
-    loaders = sorted(libraries.glob("ld-linux*"))
+    loaders = sorted(compat.glob("ld-linux*"))
     if len(loaders) != 1:
         raise Failure(f"expected one C library loader in the AppDir, found {[loader.name for loader in loaders]}")
     say(f"Bundled {len(copied)} libraries, including the C library")
-    return loaders[0].name
+    version = run(["getconf", "GNU_LIBC_VERSION"], capture=True).stdout.split()[-1]
+    (compat / "version").write_text(f"{version}\n", encoding="utf-8")
 
 
-def write_launchers(app_dir, loader):
-    start = (
-        f'exec "$this_dir/usr/lib/{loader}" --library-path "$this_dir/usr/lib" '
-        '"$this_dir/usr/bin/wazzup" "$@"\n'
-    )
-    hooks = "".join(
-        f'source "$this_dir/apprun-hooks/{hook.name}"\n'
-        for hook in sorted((app_dir / "apprun-hooks").glob("*.sh"))
-    )
-    app_run = app_dir / "AppRun"
-    app_run.unlink(missing_ok=True)
-    (app_dir / "AppRun.wrapped").unlink(missing_ok=True)
-    app_run.write_text(
-        "#!/usr/bin/env bash\n"
-        "set -e\n"
-        'this_dir="$(dirname "$(readlink -f "$0")")"\n'
-        f"{hooks}"
-        'export WAZZUP_ENGINE_DIR="$this_dir/usr/lib"\n'
-        'export WAZZUP_SUBPROCESS="$this_dir/usr/bin/wazzup-subprocess"\n'
-        f"{start}",
-        encoding="utf-8",
-    )
-    app_run.chmod(0o755)
-    subprocess_launcher = app_dir / "usr/bin/wazzup-subprocess"
-    subprocess_launcher.write_text(
-        "#!/bin/sh\n"
-        'this_dir="$(dirname "$(readlink -f "$0")")/../.."\n'
-        f"{start}",
-        encoding="utf-8",
-    )
-    subprocess_launcher.chmod(0o755)
+def write_launchers(app_dir):
+    for leftover in ("AppRun", "AppRun.wrapped"):
+        (app_dir / leftover).unlink(missing_ok=True)
+    install_file(APPIMAGE_FILES / "AppRun", app_dir / "AppRun", 0o755)
+    install_file(APPIMAGE_FILES / "wazzup-subprocess", app_dir / "usr/bin/wazzup-subprocess", 0o755)
 
 
 def command_appimage(arguments):
     require("cargo", "Install Rust with rustup.")
     require("strip", "Install binutils.")
+    require("patchelf", "Install patchelf.")
     engine = engine_folder(arguments.cef)
     architecture = platform.machine()
     version = os.environ.get("WAZZUP_VERSION") or current_version()
@@ -339,6 +355,7 @@ def command_appimage(arguments):
             "--desktop-file", DESKTOP_FILE,
             "--icon-file", ROOT / "data/icons/hicolor/scalable/apps" / f"{APP_ID}.svg",
             "--plugin", "gtk",
+            *(argument for module in nss_modules() for argument in ("--library", module)),
         ],
         packaging,
     )
@@ -352,7 +369,8 @@ def command_appimage(arguments):
         hook.write_text("\n".join(kept) + "\n", encoding="utf-8")
 
     say("Bundling the C library")
-    write_launchers(app_dir, bundle_c_library(app_dir))
+    bundle_c_library(app_dir)
+    write_launchers(app_dir)
 
     artifact = output / f"Wazzup-{version}-{architecture}.AppImage"
     say("Writing the AppImage")
@@ -367,8 +385,45 @@ def command_appimage(arguments):
         ],
         {"APPIMAGE_EXTRACT_AND_RUN": "1", "ARCH": architecture},
     )
+    update_file = ROOT / f"{artifact.name}.zsync"
+    if not update_file.is_file():
+        raise Failure("appimagetool did not write the .zsync file needed for updates")
+    shutil.move(update_file, output / update_file.name)
     size = artifact.stat().st_size / (1024 * 1024)
     say(f"Built {artifact.relative_to(ROOT)} ({size:.0f} MB)")
+
+
+def command_smoke(arguments):
+    engine = shutil.which("podman") or shutil.which("docker")
+    if not engine:
+        raise Failure("podman or docker is needed to test the AppImage")
+    architecture = platform.machine()
+    candidates = sorted((ROOT / "dist").glob(f"Wazzup-*-{architecture}.AppImage"), key=lambda path: path.stat().st_mtime)
+    artifact = Path(arguments.appimage).resolve() if arguments.appimage else (candidates or [None])[-1]
+    if artifact is None or not artifact.is_file():
+        raise Failure("no AppImage found; run './waz-cmd.py appimage' first")
+    systems = arguments.system or [
+        name for name in SMOKE_SYSTEMS if name != "arch" or architecture == "x86_64"  # Arch has no ARM image
+    ]
+    failed = []
+    for name in systems:
+        image, setup = SMOKE_SYSTEMS[name]
+        say(f"Starting {artifact.name} on {name}")
+        result = run(
+            [
+                engine, "run", "--rm", "--pull", "always", "--shm-size", "512m", "--security-opt", "label=disable",
+                "--volume", f"{artifact}:/app.AppImage:ro",
+                "--volume", f"{APPIMAGE_FILES / 'smoke-test.sh'}:/smoke-test.sh:ro",
+                image, "bash", "-c",
+                f"({setup}) > /tmp/setup.log 2>&1 || {{ tail -n 20 /tmp/setup.log; exit 1; }}; exec /smoke-test.sh",
+            ],
+            check=False,
+        )
+        if result.returncode != 0:
+            failed.append(name)
+    if failed:
+        raise Failure(f"the AppImage does not work on: {', '.join(failed)}")
+    say("The AppImage starts on every system")
 
 
 def prepare_version(arguments):
@@ -471,6 +526,11 @@ def parser():
 
     commands.add_parser("check", help="formatting, lints, tests, translations and metadata").set_defaults(handler=command_check)
     commands.add_parser("appimage", help="build an AppImage for this machine into dist/").set_defaults(handler=command_appimage)
+
+    smoke = commands.add_parser("smoke", help="start the AppImage on old and new distributions in containers")
+    smoke.add_argument("appimage", nargs="?", help="file to test (default: the latest in dist/)")
+    smoke.add_argument("--system", action="append", choices=SMOKE_SYSTEMS, help="test only this system; can be repeated")
+    smoke.set_defaults(handler=command_smoke)
 
     for name, handler, help_text in (
         ("bump", command_bump, "raise the version, commit and tag it locally"),

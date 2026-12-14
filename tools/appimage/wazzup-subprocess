@@ -1,0 +1,5 @@
+#!/bin/sh
+# Runs Wazzup, or one of its Chromium processes, with the bundled C library.
+this_dir="$(dirname "$(readlink -f "$0")")/../.."
+libraries="$this_dir/usr/lib"
+exec "$libraries"/compat/ld-linux* --library-path "$libraries/compat:$libraries" "$this_dir/usr/bin/wazzup" "$@"

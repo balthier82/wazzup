@@ -44,6 +44,9 @@ jobs:
       - name: Build AppImage
         run: python3 waz-cmd.py appimage
 
+      - name: Start the AppImage on old and new distributions
+        run: python3 waz-cmd.py smoke
+
       - name: Keep the AppImage
         uses: actions/upload-artifact@v4
         with:

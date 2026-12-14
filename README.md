@@ -52,6 +52,7 @@ export-cef-dir --force ~/.local/share/cef
 | `./waz-cmd.py dev [--profile NAME] [-- ARGS]` | build and start the development version |
 | `./waz-cmd.py check` | formatting, lints, tests, translations and metadata |
 | `./waz-cmd.py appimage` | build an AppImage for this machine into `dist/` |
+| `./waz-cmd.py smoke` | start the AppImage on Ubuntu 22.04 and 24.04, Fedora and Arch in containers (podman or docker) |
 | `./waz-cmd.py bump patch\|minor\|major\|X.Y.Z [--push]` | raise the version, commit and tag it |
 | `./waz-cmd.py release patch\|minor\|major\|X.Y.Z` | same as bump, then push so GitHub builds both architectures and prepares a draft release |
 | `./waz-cmd.py rerun` | run the latest GitHub release build again |
