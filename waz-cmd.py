@@ -19,6 +19,8 @@ WORKFLOW = "release.yml"
 LINUXDEPLOY_RELEASE = "1-alpha-20251107-1"
 GTK_PLUGIN_COMMIT = "7a3fbc31a9e5075073ff8790f26effbac5f84453"
 C_LIBRARY = re.compile(r"^(ld-linux.*|lib(c|m|dl|rt|pthread|resolv|util|mvec|anl|nss_.*))\.so")
+CONTAINER_LABEL = f"{APP_ID}.smoke"
+IMAGE_PREFIX = "localhost/wazzup-"
 APPIMAGE_FILES = ROOT / "tools" / "appimage"
 UBUNTU_SETUP = (
     "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "
@@ -393,10 +395,57 @@ def command_appimage(arguments):
     say(f"Built {artifact.relative_to(ROOT)} ({size:.0f} MB)")
 
 
-def command_smoke(arguments):
+def container_engine():
     engine = shutil.which("podman") or shutil.which("docker")
     if not engine:
-        raise Failure("podman or docker is needed to test the AppImage")
+        raise Failure("podman or docker is needed; install one of them")
+    return engine
+
+
+def lines_of(command):
+    return list(dict.fromkeys(run(command, capture=True).stdout.split()))
+
+
+def pull_test_image(engine, name, source):
+    """Download a distribution under a Wazzup name, so podclean can tell it from images of other projects."""
+    ours = f"{IMAGE_PREFIX}smoke:{name}"
+    had_source = run([engine, "image", "inspect", source], capture=True, check=False).returncode == 0
+    previous = run([engine, "image", "inspect", "--format", "{{.Id}}", ours], capture=True, check=False).stdout.strip()
+    run([engine, "pull", "--quiet", source])
+    run([engine, "tag", source, ours])
+    if not had_source:
+        run([engine, "rmi", source], capture=True)
+    if previous:
+        tags = run([engine, "image", "inspect", "--format", "{{len .RepoTags}}", previous], capture=True, check=False)
+        if tags.stdout.strip() == "0":
+            run([engine, "rmi", previous], capture=True, check=False)
+    return ours
+
+
+def command_podclean(arguments):
+    engine = container_engine()
+    label = f"label={CONTAINER_LABEL}"
+    containers = lines_of([engine, "ps", "--all", "--quiet", "--filter", label])
+    volumes = lines_of([engine, "volume", "ls", "--quiet", "--filter", label])
+    images = [
+        image
+        for image in lines_of([engine, "images", "--format", "{{.Repository}}:{{.Tag}}"])
+        if image.startswith(IMAGE_PREFIX)
+    ]
+    if not (containers or volumes or images):
+        say("Nothing of Wazzup to remove")
+        return
+    if containers:
+        run([engine, "rm", "--force", "--volumes", *containers])
+    if volumes:
+        run([engine, "volume", "rm", *volumes])
+    if images:
+        run([engine, "rmi", *images])
+    say(f"Removed {len(containers)} containers, {len(volumes)} volumes and {len(images)} images")
+
+
+def command_smoke(arguments):
+    engine = container_engine()
     architecture = platform.machine()
     candidates = sorted((ROOT / "dist").glob(f"Wazzup-*-{architecture}.AppImage"), key=lambda path: path.stat().st_mtime)
     artifact = Path(arguments.appimage).resolve() if arguments.appimage else (candidates or [None])[-1]
@@ -407,11 +456,12 @@ def command_smoke(arguments):
     ]
     failed = []
     for name in systems:
-        image, setup = SMOKE_SYSTEMS[name]
+        source, setup = SMOKE_SYSTEMS[name]
         say(f"Starting {artifact.name} on {name}")
+        image = pull_test_image(engine, name, source)
         result = run(
             [
-                engine, "run", "--rm", "--pull", "always", "--shm-size", "512m", "--security-opt", "label=disable",
+                engine, "run", "--rm", "--label", CONTAINER_LABEL, "--shm-size", "512m", "--security-opt", "label=disable",
                 "--volume", f"{artifact}:/app.AppImage:ro",
                 "--volume", f"{APPIMAGE_FILES / 'smoke-test.sh'}:/smoke-test.sh:ro",
                 image, "bash", "-c",
@@ -531,6 +581,10 @@ def parser():
     smoke.add_argument("appimage", nargs="?", help="file to test (default: the latest in dist/)")
     smoke.add_argument("--system", action="append", choices=SMOKE_SYSTEMS, help="test only this system; can be repeated")
     smoke.set_defaults(handler=command_smoke)
+
+    commands.add_parser(
+        "podclean", help="remove Wazzup's test containers, volumes and images from podman or docker"
+    ).set_defaults(handler=command_podclean)
 
     for name, handler, help_text in (
         ("bump", command_bump, "raise the version, commit and tag it locally"),
