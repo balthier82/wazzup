@@ -21,6 +21,7 @@ mod spelling;
 mod startup_guard;
 mod tray;
 mod unread;
+mod video;
 mod window;
 
 use std::process::ExitCode;

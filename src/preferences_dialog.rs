@@ -5,7 +5,7 @@ use adw::prelude::*;
 use crate::i18n::{Language, t, t_with};
 use crate::lock::{AppLock, MINIMUM_LENGTH, PasscodeProblem};
 use crate::preferences::{
-    CloseAction, NotificationDetail, PreferenceStore, ThemeChoice, TrayStyle, Veil,
+    CloseAction, NotificationDetail, PreferenceStore, ThemeChoice, TrayStyle, Veil, VideoPlayback,
 };
 use crate::proxy::{ProxyKind, ProxyMode, ProxyPassword};
 
@@ -25,6 +25,12 @@ const VEILS: [(Veil, &str); 4] = [
     (Veil::Light, "Light"),
     (Veil::Medium, "Medium"),
     (Veil::Strong, "Strong"),
+];
+
+const VIDEO_PLAYERS: [(VideoPlayback, &str); 3] = [
+    (VideoPlayback::Window, "In a Wazzup window"),
+    (VideoPlayback::System, "In the system video player"),
+    (VideoPlayback::Convert, "Inside WhatsApp, after converting"),
 ];
 
 const RESTART_NOTE: &str = "Changes apply the next time Wazzup starts.";
@@ -181,6 +187,7 @@ fn general_page(store: &Rc<PreferenceStore>) -> adw::PreferencesPage {
                 ],
             ),
             language_group(store),
+            video_group(store),
             spelling_group(store),
             advanced_group(store),
         ],
@@ -211,6 +218,20 @@ fn advanced_group(store: &Rc<PreferenceStore>) -> adw::PreferencesGroup {
     let advanced = group("Advanced", &[acceleration.upcast_ref()]);
     advanced.set_description(Some(&t(RESTART_NOTE)));
     advanced
+}
+
+fn video_group(store: &Rc<PreferenceStore>) -> adw::PreferencesGroup {
+    let player = choice_row(
+        store,
+        "Play videos",
+        &VIDEO_PLAYERS,
+        |preferences| preferences.video_playback,
+        |preferences, choice| preferences.video_playback = choice,
+    );
+    player.set_subtitle(&t(
+        "Wazzup cannot play WhatsApp videos itself. Converting needs ffmpeg and takes a moment.",
+    ));
+    group("Videos", &[player.upcast_ref()])
 }
 
 fn spelling_group(store: &Rc<PreferenceStore>) -> adw::PreferencesGroup {

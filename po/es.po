@@ -473,3 +473,34 @@ msgid "{count} unread chat"
 msgid_plural "{count} unread chats"
 msgstr[0] "{count} chat sin leer"
 msgstr[1] "{count} chats sin leer"
+
+msgid "Cannot Play This Video"
+msgstr "No se puede reproducir el vídeo"
+
+msgid "In a Wazzup window"
+msgstr "En una ventana de Wazzup"
+
+msgid "In the system video player"
+msgstr "En el reproductor de vídeo del sistema"
+
+msgid "Inside WhatsApp, after converting"
+msgstr "Dentro de WhatsApp, tras convertirlo"
+
+msgid "Open in Video Player"
+msgstr "Abrir en el reproductor de vídeo"
+
+msgid "Play videos"
+msgstr "Reproducir vídeos"
+
+msgid "The system lacks the codecs for this format. Install the GStreamer plugins for H.264 and AAC, or open the video in another player."
+msgstr "Al sistema le faltan los códecs de este formato. Instale los complementos de GStreamer para H.264 y AAC, o abra el vídeo en otro reproductor."
+
+
+msgid "Videos"
+msgstr "Vídeos"
+
+msgid "Wazzup cannot play WhatsApp videos itself. Converting needs ffmpeg and takes a moment."
+msgstr "Wazzup no puede reproducir por sí mismo los vídeos de WhatsApp. La conversión necesita ffmpeg y tarda un momento."
+
+msgid "Close Video"
+msgstr "Cerrar el vídeo"

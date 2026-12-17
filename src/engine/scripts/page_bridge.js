@@ -112,6 +112,134 @@
     };
     Object.defineProperty(globalThis, "__wazzupVeil", hidden(applyVeil));
 
+    // The engine cannot decode H.264 or AAC, which WhatsApp videos use. Such a video is handed to
+    // Wazzup instead: it plays it in a window or outside, or sends it back converted to WebM.
+    const nativeSource = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "src");
+    const nativeSetAttribute = Element.prototype.setAttribute;
+    const partSize = 512 * 1024;
+    const conversions = new Map();
+    const handled = new WeakMap();
+    let videoMode = "convert";
+    let videoSequence = 0;
+
+    const toBase64 = (bytes) => {
+      let text = "";
+      for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+        text += String.fromCharCode.apply(null, bytes.subarray(offset, offset + 0x8000));
+      }
+      return btoa(text);
+    };
+    const fromBase64 = (text) => Uint8Array.from(atob(text), (character) => character.charCodeAt(0));
+    // canPlayType answers "maybe" for MP4 even without its codecs, so ask about H.264 itself.
+    const playable = (element, type) =>
+      /^video\/(mp4|quicktime|3gpp)/i.test(type)
+        ? element.canPlayType('video/mp4; codecs="avc1.42E01E, mp4a.40.2"') !== ""
+        : element.canPlayType(type) !== "";
+
+    const sendVideo = async (blob, convert) => {
+      const id = ++videoSequence;
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      const count = Math.max(1, Math.ceil(bytes.length / partSize));
+      for (let index = 0; index < count; index += 1) {
+        const part = bytes.subarray(index * partSize, (index + 1) * partSize);
+        send({ kind: "video-part", id, index, last: index + 1 === count, data: toBase64(part), convert });
+      }
+      return id;
+    };
+
+    const takeOver = async (element, address) => {
+      let blob;
+      try {
+        blob = await (await fetch(address)).blob();
+      } catch (error) {
+        console.warn("wazzup: cannot read video", error);
+        nativeSource.set.call(element, address);
+        return;
+      }
+      const type = blob.type || "video/mp4";
+      // Looping, muted videos are GIFs shown in the chat: only conversion can help them.
+      const animation = element.loop || element.muted || element.hasAttribute("loop");
+      if (playable(element, type) || (animation && videoMode !== "convert")) {
+        nativeSource.set.call(element, address);
+        return;
+      }
+      if (videoMode !== "convert") {
+        await sendVideo(blob, false);
+        return;
+      }
+      const id = await sendVideo(blob, true);
+      conversions.set(id, { element, address, parts: [] });
+    };
+
+    const receivePart = (id, data, last) => {
+      const conversion = conversions.get(id);
+      if (!conversion) {
+        return;
+      }
+      if (data === null) {
+        conversions.delete(id);
+        nativeSource.set.call(conversion.element, conversion.address);
+        return;
+      }
+      conversion.parts.push(fromBase64(data));
+      if (last) {
+        conversions.delete(id);
+        const converted = URL.createObjectURL(new Blob(conversion.parts, { type: "video/webm" }));
+        nativeSource.set.call(conversion.element, converted);
+      }
+    };
+
+    // WhatsApp plays opened videos from /stream/ addresses its service worker answers, and some
+    // previews from blobs.
+    const isVideoSource = (value) => {
+      if (value.startsWith("blob:")) {
+        return true;
+      }
+      try {
+        const address = new URL(value, globalThis.location.href);
+        return address.origin === globalThis.location.origin && address.pathname.startsWith("/stream/");
+      } catch (_) {
+        return false;
+      }
+    };
+    const intercepts = (element, value) =>
+      videoMode !== "native" &&
+      element instanceof HTMLVideoElement &&
+      typeof value === "string" &&
+      isVideoSource(value) &&
+      handled.get(element) !== value;
+
+    const divert = (element, value) => {
+      handled.set(element, value);
+      setTimeout(() => takeOver(element, value), 0);
+    };
+
+    Object.defineProperty(HTMLMediaElement.prototype, "src", {
+      configurable: true,
+      enumerable: nativeSource.enumerable,
+      get() {
+        return nativeSource.get.call(this);
+      },
+      set(value) {
+        if (intercepts(this, value)) {
+          divert(this, value);
+          return;
+        }
+        nativeSource.set.call(this, value);
+      },
+    });
+    Element.prototype.setAttribute = function setAttribute(name, value) {
+      if (String(name).toLowerCase() === "src" && intercepts(this, String(value))) {
+        divert(this, String(value));
+        return;
+      }
+      return nativeSetAttribute.call(this, name, value);
+    };
+    Object.defineProperty(globalThis, "__wazzupVideoMode", hidden((mode) => {
+      videoMode = String(mode);
+    }));
+    Object.defineProperty(globalThis, "__wazzupVideoPart", hidden(receivePart));
+
     const NativeSocket = globalThis.WebSocket;
     const watchedHost = /(^|\.)whatsapp\.(net|com)$/i;
     let openSockets = 0;

@@ -2711,6 +2711,7 @@ version = "0.1.2"
 dependencies = [
  "argon2",
  "async-channel",
+ "base64",
  "cef",
  "gtk4",
  "ksni",

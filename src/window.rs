@@ -22,6 +22,7 @@ use crate::proxy::ProxyPassword;
 use crate::recovery::{ConnectionWatchdog, CrashBudget, Verdict};
 use crate::tray::TrayIcon;
 use crate::unread::UnreadCount;
+use crate::video::{VideoCenter, VideoView};
 
 const APP_PAGE: &str = "app";
 const LOCK_PAGE: &str = "lock";
@@ -51,6 +52,9 @@ pub struct MainWindow {
     watchdog: RefCell<ConnectionWatchdog>,
     crashes: RefCell<CrashBudget>,
     proxy_password: Rc<ProxyPassword>,
+    videos: RefCell<Option<Rc<VideoCenter>>>,
+    content: gtk::Overlay,
+    playing: RefCell<Option<VideoView>>,
 }
 
 pub struct Shared<'a> {
@@ -75,7 +79,8 @@ impl MainWindow {
                 .revealed(false)
                 .build();
             toolbar.add_top_bar(&banner);
-            toolbar.set_content(Some(surface.widget()));
+            let content = gtk::Overlay::builder().child(surface.widget()).build();
+            toolbar.set_content(Some(&content));
             let retry = gtk::Button::builder()
                 .label(t("Try Again"))
                 .halign(gtk::Align::Center)
@@ -139,6 +144,9 @@ impl MainWindow {
                 watchdog: RefCell::default(),
                 crashes: RefCell::default(),
                 proxy_password: Rc::clone(shared.proxy_password),
+                videos: RefCell::new(None),
+                content,
+                playing: RefCell::new(None),
             }
         });
         main_window.install_actions();
@@ -331,6 +339,10 @@ impl MainWindow {
             if previous.veil != current.veil {
                 this.surface.apply_veil(current.veil.pixels());
             }
+            if previous.video_playback != current.video_playback {
+                this.surface
+                    .apply_video_mode(current.video_playback.page_name());
+            }
         });
     }
 
@@ -347,6 +359,7 @@ impl MainWindow {
                 for call in this.call_windows() {
                     call.close();
                 }
+                this.close_video();
                 this.show_current_page();
                 this.lock_screen.reset();
             } else {
@@ -396,6 +409,35 @@ impl MainWindow {
             }
             glib::ControlFlow::Continue
         });
+    }
+
+    fn show_video(&self, path: &std::path::Path) {
+        if self.lock.is_locked() {
+            return;
+        }
+        self.close_video();
+        let this = self.this.clone();
+        let view = VideoView::new(
+            path,
+            Rc::new(move || {
+                if let Some(this) = this.upgrade() {
+                    this.close_video();
+                }
+            }),
+        );
+        self.content.add_overlay(view.widget());
+        view.widget().grab_focus();
+        self.playing.replace(Some(view));
+        self.window.present();
+    }
+
+    fn close_video(&self) {
+        let Some(view) = self.playing.take() else {
+            return;
+        };
+        view.stop();
+        self.content.remove_overlay(view.widget());
+        self.surface.widget().grab_focus();
     }
 
     fn call_windows(&self) -> Vec<gtk::Window> {
@@ -582,7 +624,26 @@ impl SurfaceObserver for MainWindow {
     }
 
     fn page_loaded(&self) {
-        self.surface.apply_veil(self.store.snapshot().veil.pixels());
+        let preferences = self.store.snapshot();
+        self.surface.apply_veil(preferences.veil.pixels());
+        self.surface
+            .apply_video_mode(preferences.video_playback.page_name());
+    }
+
+    fn video_part(&self, id: u64, index: u32, last: bool, data: &str, convert: bool) {
+        if self.lock.is_locked() {
+            return;
+        }
+        let center = Rc::clone(self.videos.borrow_mut().get_or_insert_with(|| {
+            let this = self.this.clone();
+            let present = Rc::new(move |path: &std::path::Path| {
+                if let Some(this) = this.upgrade() {
+                    this.show_video(path);
+                }
+            });
+            VideoCenter::new(&self.store, &self.surface, &self.application, present)
+        }));
+        center.receive(id, index, last, data, convert);
     }
 
     fn media_allowed(&self) -> MediaAccess {

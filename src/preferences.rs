@@ -64,6 +64,26 @@ impl Veil {
     }
 }
 
+/// Where videos go that the web engine cannot decode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum VideoPlayback {
+    Window,
+    System,
+    #[default]
+    Convert,
+}
+
+impl VideoPlayback {
+    pub fn page_name(self) -> &'static str {
+        match self {
+            Self::Window => "window",
+            Self::System => "system",
+            Self::Convert => "convert",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct WindowSize {
@@ -124,6 +144,7 @@ pub struct Preferences {
     pub allow_camera: bool,
     pub allow_screen_sharing: bool,
     pub veil: Veil,
+    pub video_playback: VideoPlayback,
     pub spell_check: bool,
     pub spell_languages: Vec<String>,
     pub proxy: ProxySettings,
@@ -151,6 +172,7 @@ impl Default for Preferences {
             allow_camera: true,
             allow_screen_sharing: true,
             veil: Veil::Off,
+            video_playback: VideoPlayback::Convert,
             spell_check: true,
             spell_languages: crate::spelling::default_languages(),
             proxy: ProxySettings::default(),

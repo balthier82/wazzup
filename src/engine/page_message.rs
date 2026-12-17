@@ -4,6 +4,8 @@ pub const CHANNEL: &str = "wazzup.page";
 pub const POST_FUNCTION: &str = "__wazzupPost";
 pub const ACTIVATE_FUNCTION: &str = "__wazzupActivate";
 pub const VEIL_FUNCTION: &str = "__wazzupVeil";
+pub const VIDEO_MODE_FUNCTION: &str = "__wazzupVideoMode";
+pub const VIDEO_PART_FUNCTION: &str = "__wazzupVideoPart";
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
@@ -20,6 +22,15 @@ pub enum PageMessage {
     Connection {
         online: bool,
     },
+    /// One part of a video the engine cannot decode, as base64.
+    VideoPart {
+        id: u64,
+        index: u32,
+        last: bool,
+        data: String,
+        #[serde(default)]
+        convert: bool,
+    },
 }
 
 impl PageMessage {
@@ -34,11 +45,63 @@ impl PageMessage {
     pub fn veil_script(pixels: u32) -> String {
         format!("globalThis.{VEIL_FUNCTION}?.({pixels});")
     }
+
+    pub fn video_mode_script(mode: &str) -> String {
+        format!("globalThis.{VIDEO_MODE_FUNCTION}?.({});", json_string(mode))
+    }
+
+    pub fn video_part_script(id: u64, data: &str, last: bool) -> String {
+        format!(
+            "globalThis.{VIDEO_PART_FUNCTION}?.({id}, {}, {last});",
+            json_string(data)
+        )
+    }
+
+    pub fn video_failed_script(id: u64) -> String {
+        format!("globalThis.{VIDEO_PART_FUNCTION}?.({id}, null, true);")
+    }
+}
+
+fn json_string(text: &str) -> String {
+    serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_owned())
 }
 
 #[cfg(test)]
 mod tests {
     use super::PageMessage;
+
+    #[test]
+    fn parses_video_part() {
+        let message = PageMessage::parse(
+            r#"{"kind":"video-part","id":3,"index":0,"last":true,"data":"AA==","convert":true}"#,
+        );
+        assert_eq!(
+            message,
+            Some(PageMessage::VideoPart {
+                id: 3,
+                index: 0,
+                last: true,
+                data: "AA==".to_owned(),
+                convert: true
+            })
+        );
+    }
+
+    #[test]
+    fn video_scripts_quote_their_data() {
+        assert_eq!(
+            PageMessage::video_mode_script("convert"),
+            r#"globalThis.__wazzupVideoMode?.("convert");"#
+        );
+        assert_eq!(
+            PageMessage::video_part_script(2, "QQ==", false),
+            r#"globalThis.__wazzupVideoPart?.(2, "QQ==", false);"#
+        );
+        assert_eq!(
+            PageMessage::video_failed_script(2),
+            "globalThis.__wazzupVideoPart?.(2, null, true);"
+        );
+    }
 
     #[test]
     fn parses_notification() {

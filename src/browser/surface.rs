@@ -40,6 +40,7 @@ pub trait SurfaceObserver {
         true
     }
     fn connection_changed(&self, _online: bool) {}
+    fn video_part(&self, _id: u64, _index: u32, _last: bool, _data: &str, _convert: bool) {}
     fn proxy_credentials(&self, reply: CredentialsReply) {
         reply(None);
     }
@@ -181,6 +182,13 @@ impl PageHost for SurfaceCore {
             }
             PageMessage::NotificationClosed { id } => observer.notification_withdrawn(id),
             PageMessage::Connection { online } => observer.connection_changed(online),
+            PageMessage::VideoPart {
+                id,
+                index,
+                last,
+                data,
+                convert,
+            } => observer.video_part(id, index, last, &data, convert),
         }
     }
 
@@ -344,6 +352,14 @@ impl BrowserSurface {
 
     pub fn apply_veil(&self, pixels: u32) {
         self.run_script(&PageMessage::veil_script(pixels));
+    }
+
+    pub fn apply_video_mode(&self, mode: &str) {
+        self.run_script(&PageMessage::video_mode_script(mode));
+    }
+
+    pub fn run_page_script(&self, code: &str) {
+        self.run_script(code);
     }
 
     pub fn activate_notification(&self, id: u64) {
