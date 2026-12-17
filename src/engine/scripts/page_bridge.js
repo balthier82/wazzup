@@ -120,6 +120,39 @@
     const conversions = new Map();
     const handled = new WeakMap();
     let videoMode = "convert";
+    let videoLabels = { downloading: "Downloading the video…", converting: "Converting the video…" };
+
+    // A bar over the page while a video is read or converted, which can take a while.
+    const progressBars = new Map();
+    const showProgress = (key, label, fraction) => {
+      let bar = progressBars.get(key);
+      if (!bar) {
+        bar = document.createElement("div");
+        bar.setAttribute("role", "status");
+        bar.style.cssText =
+          "position:fixed;left:50%;bottom:56px;transform:translateX(-50%);z-index:2147483647;" +
+          "min-width:280px;padding:12px 16px;border-radius:12px;background:rgba(32,32,32,.92);" +
+          "color:#fff;font:14px system-ui,sans-serif;box-shadow:0 4px 16px rgba(0,0,0,.35);pointer-events:none";
+        const text = document.createElement("div");
+        const track = document.createElement("div");
+        track.style.cssText = "margin-top:8px;height:6px;border-radius:3px;background:rgba(255,255,255,.2);overflow:hidden";
+        const fill = document.createElement("div");
+        fill.style.cssText = "height:100%;width:0;border-radius:3px;background:#25d366;transition:width .2s";
+        track.append(fill);
+        bar.append(text, track);
+        (document.body ?? document.documentElement).append(bar);
+        bar = { root: bar, text, fill };
+        progressBars.set(key, bar);
+      }
+      const percent = fraction === null || fraction === undefined ? null : Math.round(fraction * 100);
+      bar.text.textContent = percent === null ? label : `${label} ${percent}%`;
+      bar.fill.style.width = percent === null ? "100%" : `${percent}%`;
+      bar.fill.style.opacity = percent === null ? "0.5" : "1";
+    };
+    const hideProgress = (key) => {
+      progressBars.get(key)?.root.remove();
+      progressBars.delete(key);
+    };
     let videoSequence = 0;
 
     const toBase64 = (bytes) => {
@@ -147,28 +180,103 @@
       return id;
     };
 
+    // A /stream/ address answers with the part of the video downloaded so far, so ask for the rest
+    // until the response says the video is complete.
+    const readWhole = async (address, progress) => {
+      const parts = [];
+      let received = 0;
+      let type = "";
+      let idle = 0;
+      for (let round = 0; round < 4000; round += 1) {
+        const response = await fetch(address, round === 0 ? {} : { headers: { Range: `bytes=${received}-` } });
+        if (response.status === 416 && received > 0) {
+          return new Blob(parts, { type });
+        }
+        if (!response.ok) {
+          throw new Error(`status ${response.status}`);
+        }
+        const blob = await response.blob();
+        type = type || blob.type;
+        const range = /bytes (\d+)-(\d+)\/(\d+|\*)/.exec(response.headers.get("Content-Range") ?? "");
+        if (response.status !== 206 || !range) {
+          return round === 0 ? blob : new Blob([...parts, blob], { type });
+        }
+        const total = range[3] === "*" ? Infinity : Number(range[3]);
+        if (Number(range[1]) === received && blob.size > 0) {
+          parts.push(blob);
+          received += blob.size;
+          idle = 0;
+          progress(total === Infinity ? null : received / total);
+        } else {
+          idle += 1;
+          if (total === Infinity && idle > 120) {
+            return new Blob(parts, { type });
+          }
+          await new Promise((resume) => setTimeout(resume, 250));
+        }
+        if (received >= total) {
+          return new Blob(parts, { type });
+        }
+      }
+      throw new Error("the video never finished downloading");
+    };
+
+    // WhatsApp sets the same address more than once, sometimes on new elements: each video is read,
+    // sent and converted once.
+    const converted = new Map();
+    const inFlight = new Map();
+    const recentlySent = new Map();
+
     const takeOver = async (element, address) => {
+      if (converted.has(address)) {
+        nativeSource.set.call(element, converted.get(address));
+        return;
+      }
+      if (inFlight.has(address)) {
+        inFlight.get(address).elements.add(element);
+        return;
+      }
+      if (videoMode !== "convert" && Date.now() - (recentlySent.get(address) ?? 0) < 5000) {
+        return;
+      }
+      const pending = { elements: new Set([element]), address };
+      inFlight.set(address, pending);
       let blob;
+      // Looping, muted videos are GIFs shown in the chat: only conversion can help them, quietly.
+      const animation = element.loop || element.muted || element.hasAttribute("loop");
+      const showDownload = (fraction) => {
+        if (!animation) {
+          showProgress(address, videoLabels.downloading, fraction);
+        }
+      };
       try {
-        blob = await (await fetch(address)).blob();
+        blob = await readWhole(address, showDownload);
       } catch (error) {
         console.warn("wazzup: cannot read video", error);
-        nativeSource.set.call(element, address);
+        hideProgress(address);
+        inFlight.delete(address);
+        pending.elements.forEach((waiting) => nativeSource.set.call(waiting, address));
         return;
       }
       const type = blob.type || "video/mp4";
-      // Looping, muted videos are GIFs shown in the chat: only conversion can help them.
-      const animation = element.loop || element.muted || element.hasAttribute("loop");
       if (playable(element, type) || (animation && videoMode !== "convert")) {
-        nativeSource.set.call(element, address);
+        hideProgress(address);
+        inFlight.delete(address);
+        pending.elements.forEach((waiting) => nativeSource.set.call(waiting, address));
         return;
       }
       if (videoMode !== "convert") {
+        hideProgress(address);
+        inFlight.delete(address);
+        recentlySent.set(address, Date.now());
         await sendVideo(blob, false);
         return;
       }
+      if (!animation) {
+        showProgress(address, videoLabels.converting, 0);
+      }
       const id = await sendVideo(blob, true);
-      conversions.set(id, { element, address, parts: [] });
+      conversions.set(id, { ...pending, parts: [], animation });
     };
 
     const receivePart = (id, data, last) => {
@@ -177,15 +285,20 @@
         return;
       }
       if (data === null) {
+        hideProgress(conversion.address);
         conversions.delete(id);
-        nativeSource.set.call(conversion.element, conversion.address);
+        inFlight.delete(conversion.address);
+        conversion.elements.forEach((waiting) => nativeSource.set.call(waiting, conversion.address));
         return;
       }
       conversion.parts.push(fromBase64(data));
       if (last) {
+        hideProgress(conversion.address);
         conversions.delete(id);
-        const converted = URL.createObjectURL(new Blob(conversion.parts, { type: "video/webm" }));
-        nativeSource.set.call(conversion.element, converted);
+        inFlight.delete(conversion.address);
+        const result = URL.createObjectURL(new Blob(conversion.parts, { type: "video/webm" }));
+        converted.set(conversion.address, result);
+        conversion.elements.forEach((waiting) => nativeSource.set.call(waiting, result));
       }
     };
 
@@ -235,8 +348,15 @@
       }
       return nativeSetAttribute.call(this, name, value);
     };
-    Object.defineProperty(globalThis, "__wazzupVideoMode", hidden((mode) => {
+    Object.defineProperty(globalThis, "__wazzupVideoMode", hidden((mode, labels) => {
       videoMode = String(mode);
+      videoLabels = { ...videoLabels, ...(labels ?? {}) };
+    }));
+    Object.defineProperty(globalThis, "__wazzupVideoProgress", hidden((id, fraction) => {
+      const conversion = conversions.get(id);
+      if (conversion && !conversion.animation) {
+        showProgress(conversion.address, videoLabels.converting, fraction);
+      }
     }));
     Object.defineProperty(globalThis, "__wazzupVideoPart", hidden(receivePart));
 

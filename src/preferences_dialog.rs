@@ -27,10 +27,9 @@ const VEILS: [(Veil, &str); 4] = [
     (Veil::Strong, "Strong"),
 ];
 
-const VIDEO_PLAYERS: [(VideoPlayback, &str); 3] = [
-    (VideoPlayback::Window, "In a Wazzup window"),
-    (VideoPlayback::System, "In the system video player"),
+const VIDEO_PLAYERS: [(VideoPlayback, &str); 2] = [
     (VideoPlayback::Convert, "Inside WhatsApp, after converting"),
+    (VideoPlayback::System, "In the system video player"),
 ];
 
 const RESTART_NOTE: &str = "Changes apply the next time Wazzup starts.";
@@ -228,9 +227,10 @@ fn video_group(store: &Rc<PreferenceStore>) -> adw::PreferencesGroup {
         |preferences| preferences.video_playback,
         |preferences, choice| preferences.video_playback = choice,
     );
-    player.set_subtitle(&t(
-        "Wazzup cannot play WhatsApp videos itself. Converting needs ffmpeg and takes a moment.",
-    ));
+    let note = t(
+        "Wazzup cannot play WhatsApp videos itself. Converting needs ffmpeg and takes a moment; without it, videos open in the system player.",
+    );
+    player.set_subtitle(&note);
     group("Videos", &[player.upcast_ref()])
 }
 

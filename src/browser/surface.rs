@@ -354,8 +354,8 @@ impl BrowserSurface {
         self.run_script(&PageMessage::veil_script(pixels));
     }
 
-    pub fn apply_video_mode(&self, mode: &str) {
-        self.run_script(&PageMessage::video_mode_script(mode));
+    pub fn apply_video_mode(&self, mode: &str, labels: &[(&str, String)]) {
+        self.run_script(&PageMessage::video_mode_script(mode, labels));
     }
 
     pub fn run_page_script(&self, code: &str) {

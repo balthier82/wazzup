@@ -68,16 +68,16 @@ impl Veil {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum VideoPlayback {
-    Window,
     System,
+    /// Also where the removed "window" choice goes.
     #[default]
+    #[serde(alias = "window")]
     Convert,
 }
 
 impl VideoPlayback {
     pub fn page_name(self) -> &'static str {
         match self {
-            Self::Window => "window",
             Self::System => "system",
             Self::Convert => "convert",
         }
@@ -255,7 +255,9 @@ impl PreferenceStore {
 
 #[cfg(test)]
 mod tests {
-    use super::{CloseAction, NotificationDetail, Preferences, ThemeChoice, Veil, WindowSize};
+    use super::{
+        CloseAction, NotificationDetail, Preferences, ThemeChoice, Veil, VideoPlayback, WindowSize,
+    };
 
     #[test]
     fn rejects_unusable_window_sizes() {
@@ -272,6 +274,12 @@ mod tests {
                 maximized: true
             }
         );
+    }
+
+    #[test]
+    fn the_removed_window_player_becomes_conversion() {
+        let preferences = Preferences::from_toml("video-playback = \"window\"\n");
+        assert_eq!(preferences.video_playback, VideoPlayback::Convert);
     }
 
     #[test]

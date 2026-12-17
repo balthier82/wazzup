@@ -1,8 +1,8 @@
 //! Videos the web engine cannot play.
 //!
 //! The engine has no `H.264` or `AAC` decoder, which `WhatsApp` uses for its videos. The page bridge hands
-//! such a video over in parts; once it is complete it plays in a Wazzup window, in the system video
-//! player, or goes back to the page converted to `WebM` with the system's ffmpeg.
+//! such a video over in parts; once it is complete it goes back to the page converted to `WebM` with
+//! the system's ffmpeg, or opens in the system video player.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -19,8 +19,6 @@ use gtk::{gio, glib};
 use crate::browser::BrowserSurface;
 use crate::config::APP_ID;
 use crate::engine::PageMessage;
-use crate::i18n::t;
-use crate::preferences::{PreferenceStore, VideoPlayback};
 
 /// Size of each part sent back to the page, before base64.
 const PART_SIZE: usize = 512 * 1024;
@@ -87,38 +85,22 @@ impl Assembly {
     }
 }
 
-/// Shows a finished video inside the main window.
-pub type Presenter = Rc<dyn Fn(&Path)>;
-
 pub struct VideoCenter {
-    store: Rc<PreferenceStore>,
     surface: BrowserSurface,
     application: adw::Application,
-    present: Presenter,
     incoming: RefCell<HashMap<u64, (Assembly, bool)>>,
     this: Weak<Self>,
 }
 
 impl VideoCenter {
-    pub fn new(
-        store: &Rc<PreferenceStore>,
-        surface: &BrowserSurface,
-        application: &adw::Application,
-        present: Presenter,
-    ) -> Rc<Self> {
+    pub fn new(surface: &BrowserSurface, application: &adw::Application) -> Rc<Self> {
         clear_folder();
         Rc::new_cyclic(|this| Self {
-            store: Rc::clone(store),
             surface: surface.clone(),
             application: application.clone(),
-            present,
             incoming: RefCell::new(HashMap::new()),
             this: this.clone(),
         })
-    }
-
-    pub fn mode(&self) -> VideoPlayback {
-        self.store.snapshot().video_playback
     }
 
     pub fn receive(&self, id: u64, index: u32, last: bool, data: &str, convert: bool) {
@@ -172,10 +154,7 @@ impl VideoCenter {
     }
 
     fn play(&self, path: &Path) {
-        match self.mode() {
-            VideoPlayback::System => open_in_system_player(path, self.parent().as_ref()),
-            VideoPlayback::Window | VideoPlayback::Convert => (self.present)(path),
-        }
+        open_in_system_player(path, self.parent().as_ref());
     }
 
     fn parent(&self) -> Option<gtk::Window> {
@@ -184,53 +163,46 @@ impl VideoCenter {
 
     fn convert(&self, id: u64, source: PathBuf) {
         let Some(ffmpeg) = glib::find_program_in_path("ffmpeg") else {
-            tracing::warn!("ffmpeg is not installed, playing the video in a window instead");
+            tracing::warn!("ffmpeg is not installed, showing the video another way");
             self.surface
                 .run_page_script(&PageMessage::video_failed_script(id));
-            (self.present)(&source);
+            self.play_without_conversion(&source);
             return;
         };
-        let target = source.with_extension("webm");
-        let arguments = conversion_arguments(&ffmpeg, &source, &target);
-        let process = gio::Subprocess::newv(
-            &arguments
-                .iter()
-                .map(std::ffi::OsStr::new)
-                .collect::<Vec<_>>(),
-            gio::SubprocessFlags::STDERR_PIPE | gio::SubprocessFlags::STDOUT_SILENCE,
-        );
-        let process = match process {
-            Ok(process) => process,
-            Err(error) => {
-                tracing::warn!(%error, "cannot start ffmpeg");
-                self.surface
-                    .run_page_script(&PageMessage::video_failed_script(id));
-                return;
-            }
-        };
-        tracing::info!(id, "converting a video for the page");
         let this = self.this.clone();
-        let running = process.clone();
-        running.communicate_utf8_async(None, None::<&gio::Cancellable>, move |outcome| {
+        glib::spawn_future_local(async move {
+            let seconds = duration_of(&source).await;
+            let target = source.with_extension("webm");
+            let arguments = conversion_arguments(&ffmpeg, &source, &target);
+            tracing::info!(id, ?seconds, "converting a video for the page");
+            let converted = run_conversion(&arguments, |done| {
+                if let Some(this) = this.upgrade() {
+                    let fraction = seconds.map(|total| (done / total).clamp(0.0, 1.0));
+                    this.surface
+                        .run_page_script(&PageMessage::video_progress_script(id, fraction));
+                }
+            })
+            .await;
             let Some(this) = this.upgrade() else {
                 return;
             };
-            let succeeded = outcome.is_ok() && process.is_successful();
-            if !succeeded {
-                let detail = outcome
-                    .ok()
-                    .and_then(|(_, errors)| errors)
-                    .map_or_default(|errors| errors.to_string());
-                tracing::warn!(detail = %detail.trim(), "ffmpeg could not convert the video");
-                this.surface
-                    .run_page_script(&PageMessage::video_failed_script(id));
-                (this.present)(&source);
-                return;
+            match converted {
+                Ok(()) => this.send_back(id, &target),
+                Err(error) => {
+                    tracing::warn!(%error, "ffmpeg could not convert the video");
+                    this.surface
+                        .run_page_script(&PageMessage::video_failed_script(id));
+                    this.play_without_conversion(&source);
+                    return;
+                }
             }
-            this.send_back(id, &target);
             let _ = std::fs::remove_file(&source);
             let _ = std::fs::remove_file(&target);
         });
+    }
+
+    fn play_without_conversion(&self, path: &Path) {
+        self.play(path);
     }
 
     fn send_back(&self, id: u64, path: &Path) {
@@ -291,8 +263,66 @@ pub fn conversion_arguments(ffmpeg: &Path, source: &Path, target: &Path) -> Vec<
         .into_iter()
         .map(PathBuf::from),
     );
+    arguments.extend(
+        ["-progress", "pipe:1", "-nostats"]
+            .into_iter()
+            .map(PathBuf::from),
+    );
     arguments.push(target.to_path_buf());
     arguments
+}
+
+/// Length in seconds, from the ffprobe that comes with ffmpeg; `None` when it cannot tell.
+async fn duration_of(path: &Path) -> Option<f64> {
+    let ffprobe = glib::find_program_in_path("ffprobe")?;
+    let arguments = [
+        ffprobe.as_os_str(),
+        "-v".as_ref(),
+        "error".as_ref(),
+        "-show_entries".as_ref(),
+        "format=duration".as_ref(),
+        "-of".as_ref(),
+        "csv=p=0".as_ref(),
+        path.as_os_str(),
+    ];
+    let process = gio::Subprocess::newv(&arguments, gio::SubprocessFlags::STDOUT_PIPE).ok()?;
+    let (output, _) = process.communicate_utf8_future(None).await.ok()?;
+    output?
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|seconds| *seconds > 0.0)
+}
+
+/// Runs ffmpeg and reports the seconds converted so far, from its `-progress` lines.
+async fn run_conversion(arguments: &[PathBuf], progress: impl Fn(f64)) -> Result<(), String> {
+    let arguments: Vec<&std::ffi::OsStr> = arguments.iter().map(AsRef::as_ref).collect();
+    let process = gio::Subprocess::newv(
+        &arguments,
+        gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_SILENCE,
+    )
+    .map_err(|error| error.to_string())?;
+    if let Some(output) = process.stdout_pipe() {
+        let lines = gio::DataInputStream::new(&output);
+        while let Ok(Some(line)) = lines.read_line_utf8_future(glib::Priority::DEFAULT).await {
+            if let Some(seconds) = progress_seconds(&line) {
+                progress(seconds);
+            }
+        }
+    }
+    process
+        .wait_check_future()
+        .await
+        .map_err(|error| error.to_string())
+}
+
+pub fn progress_seconds(line: &str) -> Option<f64> {
+    let micros = line
+        .strip_prefix("out_time_us=")?
+        .trim()
+        .parse::<f64>()
+        .ok()?;
+    (micros >= 0.0).then_some(micros / 1_000_000.0)
 }
 
 fn open_in_system_player(path: &Path, parent: Option<&gtk::Window>) {
@@ -304,137 +334,6 @@ fn open_in_system_player(path: &Path, parent: Option<&gtk::Window>) {
                 tracing::warn!(%error, "cannot open the video player");
             }
         },
-    );
-}
-
-/// GTK's own player, shown over the chat in the main window. It decodes through the system's
-/// `GStreamer`, so it needs its `H.264` and `AAC` plugins.
-pub struct VideoView {
-    root: gtk::Widget,
-    media: gtk::MediaFile,
-}
-
-impl VideoView {
-    /// `close` runs when the person closes the video, with Escape or the close button.
-    pub fn new(path: &Path, close: Rc<dyn Fn()>) -> Self {
-        let file = gio::File::for_path(path);
-        let media = gtk::MediaFile::for_file(&file);
-        let video = gtk::Video::builder()
-            .media_stream(&media)
-            .autoplay(true)
-            .graphics_offload(gtk::GraphicsOffloadEnabled::Enabled)
-            .vexpand(true)
-            .hexpand(true)
-            .build();
-        let fallback = adw::StatusPage::builder()
-            .icon_name("video-x-generic-symbolic")
-            .title(t("Cannot Play This Video"))
-            .description(t(
-                "The system lacks the codecs for this format. Install the GStreamer plugins for H.264 and AAC, or open the video in another player.",
-            ))
-            .build();
-        let open_outside = gtk::Button::builder()
-            .label(t("Open in Video Player"))
-            .halign(gtk::Align::Center)
-            .css_classes(["pill", "suggested-action"])
-            .build();
-        fallback.set_child(Some(&open_outside));
-        let pages = gtk::Stack::new();
-        pages.add_named(&video, Some("video"));
-        pages.add_named(&fallback, Some("fallback"));
-
-        let close_button = gtk::Button::builder()
-            .icon_name("window-close-symbolic")
-            .tooltip_text(t("Close Video"))
-            .halign(gtk::Align::End)
-            .valign(gtk::Align::Start)
-            .margin_top(12)
-            .margin_end(12)
-            .css_classes(["circular", "osd"])
-            .build();
-        let layer = gtk::Overlay::builder()
-            .child(&pages)
-            .focusable(true)
-            .css_classes(["video-layer"])
-            .build();
-        layer.add_overlay(&close_button);
-        style_layer();
-
-        media.connect_prepared_notify(|media| {
-            if media.is_prepared() {
-                tracing::info!(
-                    seconds = media.duration() / 1_000_000,
-                    video = media.has_video(),
-                    audio = media.has_audio(),
-                    "playing a video"
-                );
-            }
-        });
-        media.connect_error_notify(move |media| {
-            if let Some(error) = media.error() {
-                tracing::warn!(%error, "cannot play this video in Wazzup");
-                media.set_playing(false);
-                pages.set_visible_child_name("fallback");
-            }
-        });
-        {
-            let path = path.to_path_buf();
-            let close = Rc::clone(&close);
-            open_outside.connect_clicked(move |button| {
-                let parent = button.root().and_downcast::<gtk::Window>();
-                open_in_system_player(&path, parent.as_ref());
-                close();
-            });
-        }
-        {
-            let close = Rc::clone(&close);
-            close_button.connect_clicked(move |_| close());
-        }
-        let keys = gtk::EventControllerKey::new();
-        {
-            let media = media.clone();
-            keys.connect_key_pressed(move |_, key, _, _| {
-                match key {
-                    gtk::gdk::Key::Escape => close(),
-                    gtk::gdk::Key::space => media.set_playing(!media.is_playing()),
-                    _ => return glib::Propagation::Proceed,
-                }
-                glib::Propagation::Stop
-            });
-        }
-        layer.add_controller(keys);
-        Self {
-            root: layer.upcast(),
-            media,
-        }
-    }
-
-    pub fn widget(&self) -> &gtk::Widget {
-        &self.root
-    }
-
-    pub fn stop(&self) {
-        self.media.set_playing(false);
-        self.media.clear();
-    }
-}
-
-fn style_layer() {
-    thread_local! {
-        static STYLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    }
-    if STYLED.replace(true) {
-        return;
-    }
-    let Some(display) = gtk::gdk::Display::default() else {
-        return;
-    };
-    let provider = gtk::CssProvider::new();
-    provider.load_from_string(".video-layer { background-color: rgba(0, 0, 0, 0.92); }");
-    gtk::style_context_add_provider_for_display(
-        &display,
-        &provider,
-        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
     );
 }
 
@@ -487,5 +386,13 @@ mod tests {
         assert!(text.iter().any(|part| part == "-nostdin"));
         assert!(text.iter().any(|part| part == "libvpx-vp9"));
         assert_eq!(text.last().map(AsRef::as_ref), Some("/cache/1.webm"));
+        assert!(text.iter().any(|part| part == "-progress"));
+    }
+
+    #[test]
+    fn reads_progress_lines() {
+        assert_eq!(super::progress_seconds("out_time_us=2500000"), Some(2.5));
+        assert_eq!(super::progress_seconds("out_time_us=N/A"), None);
+        assert_eq!(super::progress_seconds("frame=12"), None);
     }
 }

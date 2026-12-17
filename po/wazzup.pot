@@ -74,10 +74,6 @@ msgstr ""
 msgid "Cancelled"
 msgstr ""
 
-#: src/video.rs
-msgid "Cannot Play This Video"
-msgstr ""
-
 #: src/window.rs
 msgid "Can’t Reach WhatsApp"
 msgstr ""
@@ -110,10 +106,6 @@ msgstr ""
 msgid "Clear list"
 msgstr ""
 
-#: src/video.rs
-msgid "Close Video"
-msgstr ""
-
 #: src/preferences_dialog.rs
 msgid "Closing the window keeps Wazzup available for notifications"
 msgstr ""
@@ -128,6 +120,10 @@ msgstr ""
 
 #: src/preferences_dialog.rs
 msgid "Content"
+msgstr ""
+
+#: src/window.rs
+msgid "Converting the video…"
 msgstr ""
 
 #: src/report_dialog.rs
@@ -156,6 +152,10 @@ msgstr ""
 
 #: src/downloads/panel.rs
 msgid "Download complete"
+msgstr ""
+
+#: src/window.rs
+msgid "Downloading the video…"
 msgstr ""
 
 #: src/downloads/panel.rs
@@ -192,10 +192,6 @@ msgstr ""
 
 #: src/preferences_dialog.rs
 msgid "Icon colour"
-msgstr ""
-
-#: src/preferences_dialog.rs
-msgid "In a Wazzup window"
 msgstr ""
 
 #: src/preferences_dialog.rs
@@ -348,10 +344,6 @@ msgstr ""
 
 #: src/tray/mod.rs
 msgid "Open Wazzup"
-msgstr ""
-
-#: src/video.rs
-msgid "Open in Video Player"
 msgstr ""
 
 #: src/downloads/panel.rs
@@ -546,10 +538,6 @@ msgstr ""
 msgid "The passcode needs at least {length} characters."
 msgstr ""
 
-#: src/video.rs
-msgid "The system lacks the codecs for this format. Install the GStreamer plugins for H.264 and AAC, or open the video in another player."
-msgstr ""
-
 #: src/preferences_dialog.rs
 msgid "The two new passcodes are different."
 msgstr ""
@@ -623,7 +611,7 @@ msgid "Wazzup can be locked"
 msgstr ""
 
 #: src/preferences_dialog.rs
-msgid "Wazzup cannot play WhatsApp videos itself. Converting needs ffmpeg and takes a moment."
+msgid "Wazzup cannot play WhatsApp videos itself. Converting needs ffmpeg and takes a moment; without it, videos open in the system player."
 msgstr ""
 
 #: src/lock/screen.rs

@@ -6,6 +6,7 @@ pub const ACTIVATE_FUNCTION: &str = "__wazzupActivate";
 pub const VEIL_FUNCTION: &str = "__wazzupVeil";
 pub const VIDEO_MODE_FUNCTION: &str = "__wazzupVideoMode";
 pub const VIDEO_PART_FUNCTION: &str = "__wazzupVideoPart";
+pub const VIDEO_PROGRESS_FUNCTION: &str = "__wazzupVideoProgress";
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
@@ -46,8 +47,22 @@ impl PageMessage {
         format!("globalThis.{VEIL_FUNCTION}?.({pixels});")
     }
 
-    pub fn video_mode_script(mode: &str) -> String {
-        format!("globalThis.{VIDEO_MODE_FUNCTION}?.({});", json_string(mode))
+    /// `labels` are the texts of the progress bar, already translated.
+    pub fn video_mode_script(mode: &str, labels: &[(&str, String)]) -> String {
+        let labels: serde_json::Map<String, serde_json::Value> = labels
+            .iter()
+            .map(|(key, text)| ((*key).to_owned(), text.clone().into()))
+            .collect();
+        format!(
+            "globalThis.{VIDEO_MODE_FUNCTION}?.({}, {});",
+            json_string(mode),
+            serde_json::Value::Object(labels)
+        )
+    }
+
+    pub fn video_progress_script(id: u64, fraction: Option<f64>) -> String {
+        let fraction = fraction.map_or_else(|| "null".to_owned(), |value| format!("{value:.3}"));
+        format!("globalThis.{VIDEO_PROGRESS_FUNCTION}?.({id}, {fraction});")
     }
 
     pub fn video_part_script(id: u64, data: &str, last: bool) -> String {
@@ -90,8 +105,16 @@ mod tests {
     #[test]
     fn video_scripts_quote_their_data() {
         assert_eq!(
-            PageMessage::video_mode_script("convert"),
-            r#"globalThis.__wazzupVideoMode?.("convert");"#
+            PageMessage::video_mode_script("convert", &[("converting", "Converting".to_owned())]),
+            r#"globalThis.__wazzupVideoMode?.("convert", {"converting":"Converting"});"#
+        );
+        assert_eq!(
+            PageMessage::video_progress_script(2, Some(0.5)),
+            "globalThis.__wazzupVideoProgress?.(2, 0.500);"
+        );
+        assert_eq!(
+            PageMessage::video_progress_script(2, None),
+            "globalThis.__wazzupVideoProgress?.(2, null);"
         );
         assert_eq!(
             PageMessage::video_part_script(2, "QQ==", false),
